@@ -192,13 +192,12 @@ fn monitor_displays(
         .into_iter()
         .filter(|monitor| monitor.width != 0 && monitor.height != 0)
         .map(|monitor| {
-            let scale_factor = monitor_scale_factor(
-                monitor.width,
-                monitor.height,
-                monitor.width_in_millimeters,
-                monitor.height_in_millimeters,
-            )
-            .unwrap_or(fallback_scale);
+            // X11 has a single client scale (`Xft.dpi`); do not derive a
+            // per-monitor scale from the physical dimensions. The latter is
+            // adopted by windows on the first resize and makes logical
+            // geometry (bounds, layout, min size) inconsistent with the scale
+            // announced at creation.
+            let scale_factor = fallback_scale;
             MonitorDisplay {
                 name: monitor.name,
                 primary: monitor.primary,
@@ -267,22 +266,6 @@ fn query_refresh_rate(
     }
 }
 
-fn monitor_scale_factor(
-    width_px: u16,
-    height_px: u16,
-    width_mm: u32,
-    height_mm: u32,
-) -> Option<f32> {
-    if width_px == 0 || height_px == 0 || width_mm == 0 || height_mm == 0 {
-        return None;
-    }
-    let diagonal_ppmm = ((f64::from(width_px) * f64::from(height_px))
-        / (f64::from(width_mm) * f64::from(height_mm)))
-    .sqrt();
-    let scale = (diagonal_ppmm * (12.0 * 25.4 / 96.0)).round() / 12.0;
-    (scale.is_finite() && (1.0..=20.0).contains(&scale)).then_some(scale as f32)
-}
-
 impl PlatformDisplay for X11Display {
     fn id(&self) -> DisplayId {
         self.display_id
@@ -336,12 +319,5 @@ mod tests {
             )),
             2_000
         );
-    }
-
-    #[test]
-    fn monitor_dpi_is_bounded_and_quantized() {
-        assert_eq!(monitor_scale_factor(1920, 1080, 508, 285), Some(1.0));
-        assert_eq!(monitor_scale_factor(0, 1080, 508, 285), None);
-        assert_eq!(monitor_scale_factor(1920, 1080, 0, 285), None);
     }
 }
