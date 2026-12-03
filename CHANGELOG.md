@@ -9,6 +9,13 @@ stabilised — minor version bumps may include breaking changes.
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux/X11: windows keep the client scale (`Xft.dpi`) instead of adopting the
+  monitor's physical-DPI scale on the first resize. HiDPI panels no longer
+  render the UI at the wrong size or report scaled display bounds, and
+  `PlatformDisplay::scale_factor()` now matches `Window::scale_factor()`.
+
 ## [0.4.1] - 2026-08-25
 
 ### Added
