@@ -1036,6 +1036,8 @@ struct TextInputLayout {
     viewport_bounds: Bounds<Pixels>,
     content_origin: Point<Pixels>,
     content_height: Pixels,
+    content_width: Pixels,
+    horizontal_scroll: Pixels,
     vertical_scroll: Pixels,
     line_height: Pixels,
     len: usize,
@@ -1048,14 +1050,26 @@ impl TextInputLayout {
         line_height: Pixels,
         len: usize,
         vertical_scroll: Pixels,
+        horizontal_scroll: Pixels,
     ) -> Self {
         let paragraph_lengths = paragraphs.iter().map(WrappedLine::len).collect::<Vec<_>>();
         let start_offsets = paragraph_start_offsets(&paragraph_lengths);
         let content_height = paragraphs.iter().fold(px(0.0), |height, paragraph| {
             height + paragraph.layout.size(line_height).height
         });
+        let content_width = paragraphs.iter().fold(px(0.0), |width, paragraph| {
+            width.max(paragraph.layout.width())
+        });
         let max_vertical_scroll = (content_height - viewport_bounds.size.height).max(px(0.0));
         let vertical_scroll = vertical_scroll.clamp(px(0.0), max_vertical_scroll);
+        // A small extra margin keeps the caret at the end of the line visible.
+        let overflow_x = (content_width - viewport_bounds.size.width).max(px(0.0));
+        let max_horizontal_scroll = if overflow_x > px(0.0) {
+            overflow_x + px(2.0)
+        } else {
+            px(0.0)
+        };
+        let horizontal_scroll = horizontal_scroll.clamp(px(0.0), max_horizontal_scroll);
         let paragraphs = paragraphs
             .into_iter()
             .zip(start_offsets)
@@ -1066,10 +1080,12 @@ impl TextInputLayout {
             paragraphs,
             viewport_bounds,
             content_origin: point(
-                viewport_bounds.origin.x,
+                viewport_bounds.origin.x - horizontal_scroll,
                 viewport_bounds.origin.y - vertical_scroll,
             ),
             content_height,
+            content_width,
+            horizontal_scroll,
             vertical_scroll,
             line_height,
             len,
@@ -1078,6 +1094,15 @@ impl TextInputLayout {
 
     fn max_vertical_scroll(&self) -> Pixels {
         (self.content_height - self.viewport_bounds.size.height).max(px(0.0))
+    }
+
+    fn max_horizontal_scroll(&self) -> Pixels {
+        let overflow = (self.content_width - self.viewport_bounds.size.width).max(px(0.0));
+        if overflow > px(0.0) {
+            overflow + px(2.0)
+        } else {
+            px(0.0)
+        }
     }
 
     fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
@@ -1333,13 +1358,17 @@ impl Element for TextInput {
         let inner_bounds = inset_bounds(bounds, px(1.0));
         let text_bounds = inset_bounds_by_edges(inner_bounds, &self.content_insets);
         let line_height = window.line_height();
-        let desired_vertical_scroll = {
+        let (desired_vertical_scroll, desired_horizontal_scroll) = {
             let input = state.read(cx);
             let layout = build_text_input_layout(&input, text_bounds, line_height, window);
-            input.target_vertical_scroll(&layout)
+            (
+                input.target_vertical_scroll(&layout),
+                input.target_horizontal_scroll(&layout),
+            )
         };
         state.update(cx, |input, _| {
             input.vertical_scroll = desired_vertical_scroll;
+            input.horizontal_scroll = desired_horizontal_scroll;
         });
         let initial_layout = {
             let input = state.read(cx);
@@ -1354,9 +1383,16 @@ impl Element for TextInput {
                 input.apply_selection_request(request, &initial_layout);
                 input.emit_selection_change(window, cx);
             });
-            let requested_vertical_scroll = state.read(cx).target_vertical_scroll(&initial_layout);
+            let (requested_vertical_scroll, requested_horizontal_scroll) = {
+                let input = state.read(cx);
+                (
+                    input.target_vertical_scroll(&initial_layout),
+                    input.target_horizontal_scroll(&initial_layout),
+                )
+            };
             state.update(cx, |input, _| {
                 input.vertical_scroll = requested_vertical_scroll;
+                input.horizontal_scroll = requested_horizontal_scroll;
             });
         }
         let input = state.read(cx);
@@ -1749,6 +1785,7 @@ struct TextInputState {
     key_policy: TextInputKeyPolicy,
     read_only: bool,
     vertical_scroll: Pixels,
+    horizontal_scroll: Pixels,
     preferred_x: Option<Pixels>,
     password: bool,
     mask: Option<Mask>,
@@ -1784,6 +1821,7 @@ impl TextInputState {
             key_policy: TextInputKeyPolicy::Multiline,
             read_only: false,
             vertical_scroll: Pixels::ZERO,
+            horizontal_scroll: Pixels::ZERO,
             preferred_x: None,
             password: false,
             mask: None,
@@ -1880,6 +1918,20 @@ impl TextInputState {
             layout.viewport_bounds,
             Bounds::new(origin, size(px(2.0), layout.line_height)),
             layout.max_vertical_scroll(),
+        )
+    }
+
+    fn target_horizontal_scroll(&self, layout: &TextInputLayout) -> Pixels {
+        let cursor = self.display_offset(self.cursor_offset());
+        let Some(origin) = layout.position_for_index(cursor) else {
+            return layout.horizontal_scroll;
+        };
+
+        reveal_horizontal_scroll(
+            layout.horizontal_scroll,
+            layout.viewport_bounds,
+            Bounds::new(origin, size(px(2.0), layout.line_height)),
+            layout.max_horizontal_scroll(),
         )
     }
 
@@ -3063,6 +3115,7 @@ fn build_text_input_layout(
         line_height,
         display_len,
         input.vertical_scroll,
+        input.horizontal_scroll,
     )
 }
 
@@ -3077,6 +3130,21 @@ fn reveal_vertical_scroll(
         scroll -= viewport_bounds.top() - target_bounds.top();
     } else if target_bounds.bottom() > viewport_bounds.bottom() {
         scroll += target_bounds.bottom() - viewport_bounds.bottom();
+    }
+    scroll.clamp(px(0.0), max_scroll)
+}
+
+fn reveal_horizontal_scroll(
+    current_scroll: Pixels,
+    viewport_bounds: Bounds<Pixels>,
+    target_bounds: Bounds<Pixels>,
+    max_scroll: Pixels,
+) -> Pixels {
+    let mut scroll = current_scroll.clamp(px(0.0), max_scroll);
+    if target_bounds.left() < viewport_bounds.left() {
+        scroll -= viewport_bounds.left() - target_bounds.left();
+    } else if target_bounds.right() > viewport_bounds.right() {
+        scroll += target_bounds.right() - viewport_bounds.right();
     }
     scroll.clamp(px(0.0), max_scroll)
 }
