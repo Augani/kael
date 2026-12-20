@@ -1325,10 +1325,8 @@ impl Element for TextInput {
         let global_id = id.expect("text_input always has an element id");
         let state = self.state(global_id, window, cx);
         let focus_handle = state.read(cx).focus_handle.clone();
-        let tab_handle = focus_handle.clone().tab_stop(true).tab_index(0);
 
         window.set_focus_handle(&focus_handle, cx);
-        window.next_frame.tab_stops.insert(&tab_handle);
 
         let inner_bounds = inset_bounds(bounds, px(1.0));
         let text_bounds = inset_bounds_by_edges(inner_bounds, &self.content_insets);
@@ -1408,6 +1406,11 @@ impl Element for TextInput {
                 input.key_policy,
             )
         };
+
+        // Register the tab stop while painting, inside the enclosing tab group:
+        // groups only exist during paint, so a stop registered in prepaint is
+        // left outside its group and `focus_next_in_group` cannot reach it.
+        window.insert_tab_stop(&focus_handle.clone().tab_stop(true).tab_index(0));
 
         window.set_key_context(
             KeyContext::parse(TEXT_INPUT_CONTEXT).expect("valid text input context"),
@@ -3292,7 +3295,8 @@ fn clamp_offset_to_boundary(text: &str, offset: usize) -> usize {
 mod tests {
     use super::*;
     use crate::{
-        Context, ParentElement, Render, Styled, TestAppContext, Undo, div, window::FocusMap,
+        Context, ParentElement, Render, Styled, TestAppContext, Undo, div,
+        elements::div::InteractiveElement, window::FocusMap,
     };
     use parking_lot::RwLock;
     use slotmap::SlotMap;
@@ -4420,6 +4424,51 @@ mod tests {
         assert!(selected.has_selection);
         assert!(selected.selection_count > 0);
         assert!(!selected.summary.contains("hi"));
+    }
+
+    #[crate::test]
+    fn text_input_tab_stops_stay_inside_their_tab_group(cx: &mut TestAppContext) {
+        struct TabGroupTextInputView {
+            first: TextInputController,
+            second: TextInputController,
+        }
+
+        impl Render for TabGroupTextInputView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .tab_group()
+                    .child(text_input("first", "one").controller(self.first.clone()))
+                    .child(text_input("second", "two").controller(self.second.clone()))
+                    .child(crate::button("after").label("After"))
+            }
+        }
+
+        let (view, mut window) = cx.add_window_view(|_, cx| TabGroupTextInputView {
+            first: TextInputController::new(cx.focus_handle()),
+            second: TextInputController::new(cx.focus_handle()),
+        });
+        let (first, second) = window.update(|window, cx| {
+            let view = view.read(cx);
+            let first = view.first.focus_handle();
+            let second = view.second.focus_handle();
+            window.focus(&first);
+            window.draw(cx).clear();
+            (first, second)
+        });
+
+        window.update(|window, cx| {
+            assert_eq!(window.focused(cx).unwrap().id, first.id);
+            window.focus_next_in_group();
+            assert_eq!(window.focused(cx).unwrap().id, second.id);
+            window.focus_next_in_group();
+            let button_focus = window.focused(cx).unwrap().id;
+            assert_ne!(button_focus, first.id);
+            assert_ne!(button_focus, second.id);
+            window.focus_prev_in_group();
+            assert_eq!(window.focused(cx).unwrap().id, second.id);
+            window.focus_prev_in_group();
+            assert_eq!(window.focused(cx).unwrap().id, first.id);
+        });
     }
 
     #[test]

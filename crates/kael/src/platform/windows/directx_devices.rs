@@ -14,10 +14,11 @@ use windows::Win32::{
         },
         Dxgi::{
             CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
-            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory6,
+            IDXGIAdapter1, IDXGIFactory6,
         },
     },
 };
+use windows::core::Interface;
 
 pub(crate) fn try_to_recover_from_device_lost<T>(
     mut f: impl FnMut() -> Result<T>,
@@ -52,35 +53,20 @@ impl DirectXDevices {
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =
             get_dxgi_factory(debug_layer_available).context("Creating DXGI factory")?;
-        let adapter =
+        let (adapter, device, device_context, feature_level) =
             get_adapter(&dxgi_factory, debug_layer_available).context("Getting DXGI adapter")?;
-        let (device, device_context) = {
-            let mut context: Option<ID3D11DeviceContext> = None;
-            let mut feature_level = D3D_FEATURE_LEVEL::default();
-            let device = get_device(
-                &adapter,
-                Some(&mut context),
-                Some(&mut feature_level),
-                debug_layer_available,
-            )
-            .context("Creating Direct3D device")?;
-            match feature_level {
-                D3D_FEATURE_LEVEL_11_1 => {
-                    log::info!("Created device with Direct3D 11.1 feature level.")
-                }
-                D3D_FEATURE_LEVEL_11_0 => {
-                    log::info!("Created device with Direct3D 11.0 feature level.")
-                }
-                D3D_FEATURE_LEVEL_10_1 => {
-                    log::info!("Created device with Direct3D 10.1 feature level.")
-                }
-                other => anyhow::bail!("unsupported Direct3D feature level: {other:?}"),
+        match feature_level {
+            D3D_FEATURE_LEVEL_11_1 => {
+                log::info!("Created device with Direct3D 11.1 feature level.")
             }
-            let context = context.ok_or_else(|| {
-                anyhow::anyhow!("D3D11CreateDevice succeeded without returning a device context")
-            })?;
-            (device, context)
-        };
+            D3D_FEATURE_LEVEL_11_0 => {
+                log::info!("Created device with Direct3D 11.0 feature level.")
+            }
+            D3D_FEATURE_LEVEL_10_1 => {
+                log::info!("Created device with Direct3D 10.1 feature level.")
+            }
+            other => anyhow::bail!("unsupported Direct3D feature level: {other:?}"),
+        }
 
         Ok(Self {
             adapter,
@@ -168,7 +154,15 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
 }
 
 #[inline]
-fn get_adapter(dxgi_factory: &IDXGIFactory6, debug_layer_available: bool) -> Result<IDXGIAdapter1> {
+fn get_adapter(
+    dxgi_factory: &IDXGIFactory6,
+    debug_layer_available: bool,
+) -> Result<(
+    IDXGIAdapter1,
+    ID3D11Device,
+    ID3D11DeviceContext,
+    D3D_FEATURE_LEVEL,
+)> {
     if force_warp_from_env()? {
         log::warn!(
             "KAEL_FORCE_WARP=1: selecting the Direct3D WARP software adapter for correctness/liveness proof"
@@ -178,10 +172,9 @@ fn get_adapter(dxgi_factory: &IDXGIFactory6, debug_layer_available: bool) -> Res
 
     let mut adapter_index = 0_u32;
     loop {
-        let adapter: IDXGIAdapter1 = match unsafe {
-            dxgi_factory
-                .EnumAdapterByGpuPreference(adapter_index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
-        } {
+        let adapter = match unsafe { dxgi_factory.EnumAdapters(adapter_index) }
+            .and_then(|adapter| adapter.cast::<IDXGIAdapter1>())
+        {
             Ok(adapter) => adapter,
             Err(error) => {
                 log::warn!(
@@ -196,15 +189,23 @@ fn get_adapter(dxgi_factory: &IDXGIFactory6, debug_layer_available: bool) -> Res
             let gpu_name = String::from_utf16_lossy(&desc.Description)
                 .trim_matches(char::from(0))
                 .to_string();
-            log::info!("Using GPU (high-performance preference): {}", gpu_name);
+            log::info!("Using GPU: {}", gpu_name);
         }
-        // Check to see whether the adapter supports Direct3D 11, but don't
-        // create the actual device yet.
-        if get_device(&adapter, None, None, debug_layer_available)
-            .log_err()
-            .is_some()
+        // Reuse the device that validated the adapter instead of creating a second one.
+        let mut context: Option<ID3D11DeviceContext> = None;
+        let mut feature_level = D3D_FEATURE_LEVEL::default();
+        if let Some(device) = get_device(
+            &adapter,
+            Some(&mut context),
+            Some(&mut feature_level),
+            debug_layer_available,
+        )
+        .log_err()
         {
-            return Ok(adapter);
+            let context = context.ok_or_else(|| {
+                anyhow::anyhow!("D3D11CreateDevice succeeded without returning a device context")
+            })?;
+            return Ok((adapter, device, context, feature_level));
         }
         adapter_index = adapter_index
             .checked_add(1)
@@ -215,14 +216,29 @@ fn get_adapter(dxgi_factory: &IDXGIFactory6, debug_layer_available: bool) -> Res
 fn get_warp_adapter(
     dxgi_factory: &IDXGIFactory6,
     debug_layer_available: bool,
-) -> Result<IDXGIAdapter1> {
+) -> Result<(
+    IDXGIAdapter1,
+    ID3D11Device,
+    ID3D11DeviceContext,
+    D3D_FEATURE_LEVEL,
+)> {
     let adapter = unsafe {
         dxgi_factory
             .EnumWarpAdapter::<IDXGIAdapter1>()
             .context("Enumerating Direct3D WARP adapter")?
     };
-    get_device(&adapter, None, None, debug_layer_available)
-        .context("Direct3D WARP does not support Kael's required feature level")?;
+    let mut context: Option<ID3D11DeviceContext> = None;
+    let mut feature_level = D3D_FEATURE_LEVEL::default();
+    let device = get_device(
+        &adapter,
+        Some(&mut context),
+        Some(&mut feature_level),
+        debug_layer_available,
+    )
+    .context("Direct3D WARP does not support Kael's required feature level")?;
+    let context = context.ok_or_else(|| {
+        anyhow::anyhow!("D3D11CreateDevice succeeded without returning a device context")
+    })?;
     if let Ok(desc) = unsafe { adapter.GetDesc1() } {
         let adapter_name = String::from_utf16_lossy(&desc.Description)
             .trim_matches(char::from(0))
@@ -231,7 +247,7 @@ fn get_warp_adapter(
             "Using Direct3D software adapter {adapter_name:?}; this is correctness/liveness fallback, not hardware performance evidence"
         );
     }
-    Ok(adapter)
+    Ok((adapter, device, context, feature_level))
 }
 
 #[inline]

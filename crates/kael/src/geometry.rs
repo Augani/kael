@@ -1434,6 +1434,21 @@ where
             && point.y <= self.origin.y.clone() + self.size.height.clone()
     }
 
+    /// Checks if the given point is within the bounds using half-open intervals:
+    /// the top and left edges are inclusive, the bottom and right edges are
+    /// exclusive.
+    ///
+    /// This is the containment used for hit testing. With inclusive edges, two
+    /// adjacent elements that share an edge both contain that line, so a point
+    /// exactly on it belongs to both (e.g. two stacked list rows both report
+    /// hover). Half-open intervals assign every point to a single rectangle.
+    pub fn contains_half_open(&self, point: &Point<T>) -> bool {
+        point.x >= self.origin.x
+            && point.x < self.origin.x.clone() + self.size.width.clone()
+            && point.y >= self.origin.y
+            && point.y < self.origin.y.clone() + self.size.height.clone()
+    }
+
     /// Checks if this bounds is completely contained within another bounds.
     ///
     /// This method determines whether the current bounds is entirely enclosed by the given bounds.
@@ -4012,6 +4027,35 @@ mod tests {
 
         // Test Case 3: Bounds intersecting with themselves
         assert!(bounds1.intersects(&bounds1));
+    }
+
+    #[test]
+    fn test_bounds_contains_half_open_assigns_shared_edges_once() {
+        let upper = Bounds {
+            origin: Point { x: 0.0, y: 0.0 },
+            size: Size {
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+        let lower = Bounds {
+            origin: Point { x: 0.0, y: 10.0 },
+            size: Size {
+                width: 10.0,
+                height: 10.0,
+            },
+        };
+
+        // The top and left edges are inclusive.
+        assert!(upper.contains_half_open(&Point { x: 0.0, y: 0.0 }));
+        // The bottom and right edges are exclusive.
+        assert!(!upper.contains_half_open(&Point { x: 10.0, y: 5.0 }));
+        assert!(!upper.contains_half_open(&Point { x: 5.0, y: 10.0 }));
+        // A point on the shared edge belongs only to the lower bounds.
+        assert!(lower.contains_half_open(&Point { x: 5.0, y: 10.0 }));
+        // Interior points still belong to their bounds.
+        assert!(upper.contains_half_open(&Point { x: 5.0, y: 9.5 }));
+        assert!(lower.contains_half_open(&Point { x: 5.0, y: 10.5 }));
     }
 
     #[test]

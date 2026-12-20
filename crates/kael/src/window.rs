@@ -3285,7 +3285,9 @@ impl Frame {
         let mut hit_test = HitTest::default();
         for hitbox in self.hitboxes.iter().rev() {
             let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
-            if bounds.contains(&position) {
+            // Half-open bounds: adjacent elements that share an edge must not both
+            // match a point on it (e.g. two stacked rows both reporting hover).
+            if bounds.contains_half_open(&position) {
                 hit_test.ids.push(hitbox.id);
                 if !set_hover_hitbox_count
                     && hitbox.behavior == HitboxBehavior::BlockMouseExceptScroll
@@ -4045,7 +4047,7 @@ impl Window {
     /// re-runs its prepaint (view.rs has no cache replay for non-`cached()` views), so reusing the
     /// solve leaves that text unmeasured and panics at prepaint ("measurement has not been
     /// performed"). A full layout is cheap here because only the visible content is in the tree.
-    pub(crate) fn refresh_preserving_caches(&mut self) {
+    pub fn refresh_preserving_caches(&mut self) {
         if self.invalidator.not_drawing() {
             self.invalidator.set_dirty(true);
             self.update_frame_polling();
