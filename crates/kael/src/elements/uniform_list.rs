@@ -478,11 +478,20 @@ impl Element for UniformList {
             handle.deferred_scroll_to_item.take()
         });
 
+        // The list's content size already includes its vertical padding, but the
+        // interactivity layer adds padding again when it computes the scroll max.
+        // Hand it the unpadded height so `max_offset` matches the real content;
+        // otherwise lists with padding can never reach their end (the extra
+        // padding shows up as dead scroll and the bottom fade never turns off).
+        let interactivity_content_size = Size {
+            width: content_size.width,
+            height: content_size.height - padding.top - padding.bottom,
+        };
         self.interactivity.prepaint(
             global_id,
             inspector_id,
             bounds,
-            content_size,
+            interactivity_content_size,
             window,
             cx,
             |style, mut scroll_offset, hitbox, window, cx| {

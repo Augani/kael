@@ -197,7 +197,7 @@ impl DirectWriteTextSystem {
             let mut result = std::mem::zeroed();
             components
                 .factory
-                .GetSystemFontCollection(false, &mut result, true)?;
+                .GetSystemFontCollection(false, &mut result, false)?;
             result.context("GetSystemFontCollection returned no font collection")?
         };
         let custom_font_set = unsafe { components.builder.CreateFontSet()? };
